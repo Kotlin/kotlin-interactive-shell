@@ -1,0 +1,99 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag, e.g. v0.6.1
+        required: true
+      sdkman-default:
+        description: Make this version the SDKMAN default
+        type: boolean
+        default: true
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  github-release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check for an existing release
+        id: existing
+        run: |
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' | grep -qx ki-archive.zip; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            echo "Release $TAG with ki-archive.zip already exists, skipping the build"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.existing.outputs.found == 'false'
+        with:
+          ref: ${{ env.TAG }}
+      - name: Set up JDK
+        if: steps.existing.outputs.found == 'false'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: maven
+      - name: Check that the project version matches the tag
+        if: steps.existing.outputs.found == 'false'
+        run: |
+          VERSION=$(mvn --batch-mode -q help:evaluate -Dexpression=project.version -DforceStdout)
+          if [ "v$VERSION" != "$TAG" ]; then
+            echo "Project version $VERSION does not match tag $TAG"
+            exit 1
+          fi
+      - name: Build with Maven
+        if: steps.existing.outputs.found == 'false'
+        run: mvn --batch-mode verify
+      - name: Smoke test the launcher
+        if: steps.existing.outputs.found == 'false'
+        run: |
+          echo 'println(listOf(1, 2).sum())' > smoke.kts
+          test "$(bin/ki -f smoke.kts)" = 3
+      - name: Create the GitHub release
+        if: steps.existing.outputs.found == 'false'
+        run: |
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$TAG" ki-shell/target/ki-archive.zip -R "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" ki-shell/target/ki-archive.zip -R "$GITHUB_REPOSITORY" \
+              --verify-tag --title "$TAG" --generate-notes
+          fi
+
+  sdkman:
+    needs: github-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download the release archive
+        id: archive
+        run: |
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p ki-archive.zip
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "sha256=$(sha256sum ki-archive.zip | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Release to SDKMAN!
+        uses: sdkman/sdkman-release-action@v1
+        with:
+          email: ${{ secrets.SDKMAN_EMAIL }}
+          password: ${{ secrets.SDKMAN_PASSWORD }}
+          candidate: ki
+          version: ${{ steps.archive.outputs.version }}
+          url: https://github.com/${{ github.repository }}/releases/download/${{ env.TAG }}/ki-archive.zip
+          checksum-sha-256: ${{ steps.archive.outputs.sha256 }}
+          tags: ${{ (github.event_name == 'push' || inputs.sdkman-default) && 'stable, latest' || '' }}
