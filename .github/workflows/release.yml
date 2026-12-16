@@ -90,8 +90,8 @@ jobs:
       - name: Release to SDKMAN!
         uses: sdkman/sdkman-release-action@v1
         with:
-          email: ${{ secrets.SDKMAN_EMAIL }}
-          password: ${{ secrets.SDKMAN_PASSWORD }}
+          email: ${{ secrets.SDKMAN_VENDOR_EMAIL }}
+          password: ${{ secrets.SDKMAN_VENDOR_PASSWORD }}
           candidate: ki
           version: ${{ steps.archive.outputs.version }}
           url: https://github.com/${{ github.repository }}/releases/download/${{ env.TAG }}/ki-archive.zip
